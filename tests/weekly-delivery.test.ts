@@ -38,11 +38,12 @@ async function main() {
   } });
   const calls: { url: string; raw?: string }[] = [];
   let rejectSend = false;
+  let rejectEmailAt = 0;
   globalThis.fetch = (async (url, options) => {
     const target = String(url);
     calls.push({ url: target, raw: options?.body && target.includes('messages/send') ? JSON.parse(String(options.body)).raw : undefined });
     if (target.includes('oauth2')) return Response.json({ access_token: 'fake-access', expires_in: 3600 });
-    if (target.includes('messages/send')) return rejectSend ? Response.json({}, { status: 503 }) : Response.json({ id: 'mock-message-' + calls.length });
+    if (target.includes('messages/send')) return rejectSend || calls.length === rejectEmailAt ? Response.json({}, { status: 503 }) : Response.json({ id: 'mock-message-' + calls.length });
     return new Response('ok');
   }) as typeof fetch;
   const req = (query = '', auth = true) => new NextRequest('https://example.com/api/demand-forecast/weekly-reports/deliver' + query, { method: 'POST', headers: auth ? { 'x-cron-secret': 'isolated-test-secret' } : {} });
@@ -64,11 +65,6 @@ async function main() {
   assert.ok(mime.includes('text/html; charset=utf-8'));
   assert.equal((await (await POST(req('?test=1'))).json()).delivered, false, '同一期測試不重複');
   assert.equal((await (await POST(req('?test=1&force=1'))).json()).delivered, true);
-  process.env.WEEKLY_REPORT_EMAIL_ENABLED = 'true';
-  const live = await (await POST(req())).json();
-  assert.equal(live.delivered, true);
-  assert.deepEqual(Object.keys(live.results).sort(), ['g9355061@gmail.com', 'group', 'weili_chang@yangshin.com'].sort(), '測試不占正式投遞');
-  assert.equal((await (await POST(req())).json()).delivered, false);
   rejectSend = true;
   const failed = await POST(req('?test=1&force=1'));
   assert.equal(failed.status, 502);
@@ -76,30 +72,45 @@ async function main() {
   assert.equal((await getGenericCache(key)).status, 'failed');
   rejectSend = false;
   assert.equal((await (await POST(req('?test=1'))).json()).delivered, true, '明確拒絕可重試');
-  // 審稿未通過：不寄管理者，只通知 Danny 一次；force=1 才放行
+  // 有內容問題時，測試寄送只寄週報，正式寄送照常並另寄提醒。
   await setGenericCacheOrThrow(`weekly-report-built-${id}`, { rev: REPORT_BUILD_REV, builtAt: Date.now(), report: {
     id, title: '物料預測週報｜測試｜審稿未過', href: '/demand-forecast/weekly-reports/' + id, date: '2026/10/05', summary: '摘要', riskLevel: 'normal',
     executiveItems: [], metrics: { partsWithSnapshot: 1 }, sourceLinks: [],
     editorial: { status: 'held', aiWritten: false, aiReviewed: false, revised: false, issues: ['AI 撰稿失敗 <範本稿>'] },
   } });
-  const before = calls.filter(c => c.raw).length;
-  const heldRes = await POST(req());
-  const heldJson = await heldRes.json();
-  assert.equal(heldRes.status, 200);
-  assert.equal(heldJson.delivered, false);
-  assert.equal(heldJson.held, true);
-  assert.equal(heldJson.notified, true);
-  assert.equal(heldJson.error, undefined, 'workflow 不可把暫停寄送當成投遞失敗');
-  const notices = calls.filter(c => c.raw).slice(before);
-  assert.equal(notices.length, 1, '只寄一封通知');
-  const notice = Buffer.from(notices[0].raw!, 'base64url').toString();
-  assert.ok(notice.includes('To: g9355061@gmail.com') && !notice.includes('weili_chang'), '通知只寄 Danny');
-  assert.equal((await (await POST(req())).json()).notified, false, '同一期通知不重複');
-  assert.equal(calls.filter(c => c.raw).length, before + 1);
-  assert.equal((await (await POST(req('?force=1'))).json()).delivered, true, 'force=1 人工放行');
+  const flaggedTest = await (await POST(req('?test=1&force=1'))).json();
+  assert.equal(flaggedTest.delivered, true);
+  assert.equal(flaggedTest.notified, undefined);
+  process.env.WEEKLY_REPORT_EMAIL_ENABLED = 'true';
+
+  const before = calls.length;
+  rejectEmailAt = before + 4; // 兩封週報、群組訊息、內容提醒
+  const liveResponse = await POST(req());
+  const live = await liveResponse.json();
+  assert.equal(liveResponse.status, 502, '提醒寄送失敗回報給排程');
+  assert.equal(live.delivered, true, '提醒失敗不影響正式投遞');
+  assert.deepEqual(Object.keys(live.results).sort(), ['g9355061@gmail.com', 'group', 'weili_chang@yangshin.com'].sort());
+  assert.equal(live.notified, false);
+  assert.equal(live.failures.length, 1);
+
+  const noticeKey = `weekly-report-delivery-live-${id}-editorial-notice-g9355061@gmail.com`;
+  assert.equal((await getGenericCache(noticeKey)).status, 'failed');
+  const retry = await (await POST(req())).json();
+  assert.equal(retry.delivered, false, '重跑只補寄提醒');
+  assert.equal(retry.notified, true);
+  assert.equal((await getGenericCache(noticeKey)).status, 'sent');
+  assert.equal((await getGenericCache(noticeKey)).subject, '【週報內容提醒】2026/10/05｜自動檢查發現問題');
+  const notice = Buffer.from(calls[before + 4].raw!, 'base64url').toString();
+  assert.ok(notice.includes('To: g9355061@gmail.com') && !notice.includes('weili_chang'), '提醒只寄 Danny');
+  assert.equal((await (await POST(req())).json()).notified, false, '同一期提醒不重複');
+  assert.equal(calls.length, before + 5);
+  const resend = await (await POST(req('?force=1'))).json();
+  assert.equal(resend.delivered, true);
+  assert.equal(resend.notified, false, '手動重寄週報仍不重複提醒');
+  assert.equal(calls.length, before + 8);
   const claims = await Promise.all(Array.from({ length: 5 }, () => claimWeeklyDelivery('concurrent-delivery')));
   assert.equal(claims.filter(Boolean).length, 1, '重疊請求只保留一次');
   fs.rmSync(dir, { recursive: true, force: true });
-  console.log('weekly delivery: recipient approval gate, cron auth, preview, Gmail MIME, test isolation, idempotence, failure retry, editorial hold, atomic claim passed');
+  console.log('weekly delivery: recipient approval gate, cron auth, preview, Gmail MIME, test isolation, idempotence, failure retry, editorial notices, atomic claim passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -232,7 +232,7 @@ export interface WeeklyReportDetail extends WeeklyReportListItem {
   /** 前幾期已報過、本週仍在異常狀態的生命週期料（不再重複當新聞寫，只列一行長期觀察） */
   lifecycleOngoing?: Array<{ mpn: string; manufacturer: string; category: string; status: string; sinceDate: string }>;
   /** 華強烽火指數（現貨市場需求端）：大盤三指數＋當日熱料，獨立於 150 顆基準料（2026-09-12 起） */
-  /** 審稿結果：held＝不自動寄送，改通知管理者（2026-11-12 起；歷史期數沒有這欄，視為通過） */
+  /** 審稿結果：held＝檢查仍有問題，投遞時另寄通知（歷史期數可能沒有這欄） */
   editorial?: EditorialVerdict;
   spotMarket?: {
     updatedAt: string | null;
@@ -985,7 +985,7 @@ const EMPTY_REPORT_RETRY_MS = 6 * 60 * 60 * 1000; // 空殼報告 6 小時後才
 // v11＝2026-11-01 無外電新聞但有華強熱搜的封面類別也交給 Gemini 寫稿，不再只剩罐頭句。
 // v12＝2026-11-12 編輯流程：選題排序（多家媒體報導的供應事件優先、產品發表與單日熱搜墊底）、
 //     通路觀測只給質性描述、離譜的熱搜價不引用、新聞與通路落差明寫、上期後續觀察回收、
-//     撰稿後加審稿（不過關退稿重寫一次，仍不過關則不自動寄送）。
+//     撰稿後加審稿（不過關退稿重寫一次）。
 // v13＝2026-11-12 正式站實測後修正：單一來源的供應新聞也排在純熱搜類別前；稿件依順序對應類別。
 // v14＝2026-11-12 整期評級改相對評級（本期 vs 近 8 期）；專有名詞誤譯修正（三星電機）；HTML 數值實體不分大小寫解碼。
 export const REPORT_BUILD_REV = 14;
@@ -1448,7 +1448,7 @@ export async function buildWeeklyReport(): Promise<WeeklyReportDetail> {
   const reviewSections = issueSections.filter((section) => section.evidence.length > 0 || !!section.spotText);
   const marketContext = fenghuo?.trend?.text ?? '';
 
-  // 撰稿 → 審稿（程式規則＋AI 對照素材）→ 有問題退稿重寫一次 → 再審。仍不過關就標 held，不自動寄送。
+  // 撰稿 → 審稿（程式規則＋AI 對照素材）→ 有問題退稿重寫一次 → 再審。仍有問題就標 held，投遞時另寄通知。
   const reviewDraft = async (draft: WeeklyIssueDraft | null): Promise<EditorialVerdict> => {
     if (reviewSections.length === 0) return { status: 'passed', aiWritten: false, aiReviewed: false, revised: false, issues: [] };
     if (!draft) {
@@ -1470,7 +1470,7 @@ export async function buildWeeklyReport(): Promise<WeeklyReportDetail> {
       editorial = { ...(await reviewDraft(revised)), revised: true };
     }
   }
-  if (editorial.status === 'held') console.warn('[WeeklyReport] issue held by editorial review:', editorial.issues);
+  if (editorial.status === 'held') console.warn('[WeeklyReport] editorial review reported issues:', editorial.issues);
   const draftItems = new Map((issueDraft?.items ?? []).map((item) => [item.categoryId, item]));
 
   const executiveItems = executiveSignals.map((signal) =>

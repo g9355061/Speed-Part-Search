@@ -34,45 +34,36 @@ export async function POST(req: NextRequest) {
     if (!isEmailConfigured) return NextResponse.json({ delivered: false, error: 'Gmail API / SMTP 未設定' }, { status: 503 });
     if (!recipients.length) return NextResponse.json({ delivered: false, error: '沒有已核准管理者' }, { status: 422 });
 
-    // 審稿不過關（AI 撰稿失敗的範本稿、標題空洞、內容對不上素材）的期別不自動寄給管理者，
-    // 改寄一封通知給 Danny；確認內容可以出刊後用 force=1 人工放行。test=1 仍可寄全文給 Danny 檢視。
-    const held = report.editorial?.status === 'held';
-    if (held && !force && !test) {
-      const issues = report.editorial?.issues ?? [];
-      const reportUrl = `${siteUrl.replace(/\/$/, '')}${report.href}`;
-      let notified = false;
-      if (await claimWeeklyDelivery(`weekly-report-delivery-hold-${report.id}`)) {
-        const subject = `【週報暫停寄送】${report.date}｜審稿未通過，請確認`;
-        const text = `本期週報（${report.title}）未通過審稿，沒有寄給管理者。\n\n問題：\n${issues.map((issue) => `- ${issue}`).join('\n')}\n\n檢視本期：${reportUrl}\n確認可以出刊後，請以 force=1 呼叫投遞端點人工放行。`;
-        const html = `<p>本期週報（${escapeHtml(report.title)}）未通過審稿，<b>沒有寄給管理者</b>。</p><ul>${issues.map((issue) => `<li>${escapeHtml(issue)}</li>`).join('')}</ul><p><a href="${escapeHtml(reportUrl)}">檢視本期週報</a></p><p>確認可以出刊後，請以 force=1 呼叫投遞端點人工放行。</p>`;
-        try {
-          await sendWeeklyDigestEmail([WEEKLY_OWNER_EMAIL], subject, text, html);
-          notified = true;
-        } catch (err) {
-          console.error('[WeeklyDeliver] hold notice failed:', err);
-        }
-      }
-      return NextResponse.json({ delivered: false, held: true, notified, reportId: report.id, issues, reason: `審稿未通過，本期暫停自動寄送（${issues.length} 項問題）；確認後加 force=1 放行` });
-    }
-
     const results: Record<string, string> = {};
     const failures: string[] = [];
     const skipped: string[] = [];
-    const deliver = async (channel: string, identity: string, send: () => Promise<string>) => {
+    const deliver = async (
+      channel: 'email' | 'webhook' | 'editorial-notice',
+      identity: string,
+      send: () => Promise<string>,
+      subject = digest.subject,
+    ) => {
+      const isNotice = channel === 'editorial-notice';
       const key = `weekly-report-delivery-${test ? 'test' : 'live'}-${report.id}-${channel}-${identity}`;
-      if (!await claimWeeklyDelivery(key, force)) { skipped.push(identity); return; }
+      if (!await claimWeeklyDelivery(key, force && !isNotice)) {
+        if (!isNotice) skipped.push(identity);
+        return false;
+      }
+
+      let messageId: string | undefined;
       try {
-        const messageId = await send();
+        messageId = await send();
+        if (!isNotice) results[identity] = messageId;
         // 紀錄失敗保留 sending，不自動重寄，避免結果不明時產生重複信。
-        results[identity] = messageId;
-        await setGenericCacheOrThrow(key, { status: 'sent', deliveredAt: new Date().toISOString(), messageId, subject: digest.subject });
+        await setGenericCacheOrThrow(key, { status: 'sent', deliveredAt: new Date().toISOString(), messageId, subject });
       } catch (err) {
-        failures.push(`${identity}: ${err instanceof Error ? err.message : String(err)}`);
+        failures.push(`${isNotice ? '週報內容通知' : identity}: ${err instanceof Error ? err.message : String(err)}`);
         // 僅有明確 HTTP 拒絕／SMTP 拒絕才允許下次自動重試。逾時可能已寄出。
-        if (!results[identity] && /HTTP (4|5)\d\d|EENVELOPE|EAUTH/.test(String(err))) {
+        if (messageId === undefined && /HTTP (4|5)\d\d|EENVELOPE|EAUTH/.test(String(err))) {
           await setGenericCacheOrThrow(key, { status: 'failed', failedAt: new Date().toISOString() });
         }
       }
+      return messageId !== undefined;
     };
     for (const recipient of recipients) {
       await deliver('email', recipient, () => sendWeeklyDigestEmail([recipient], digest.subject, digest.text, digest.html));
@@ -86,7 +77,19 @@ export async function POST(req: NextRequest) {
         return `HTTP ${res.status}`;
       });
     }
-    return NextResponse.json({ delivered: Object.keys(results).length > 0, reportId: report.id, subject: digest.subject, test, results, skipped, failures, reason: skipped.length ? '已寄送或寄送結果待確認；需要人工重寄時加 force=1' : undefined }, { status: failures.length ? 502 : 200 });
+    // 週報照常投遞；內容問題另寄給 Danny，重跑排程或手動重寄也只通知一次。
+    const issues = report.editorial?.issues ?? [];
+    let notified: boolean | undefined;
+    if (!test && issues.length > 0) {
+      const reportUrl = `${siteUrl.replace(/\/$/, '')}${report.href}`;
+      const subject = `【週報內容提醒】${report.date}｜自動檢查發現問題`;
+      const text = `本期週報（${report.title}）的自動檢查發現以下問題：\n\n${issues.map((issue) => `- ${issue}`).join('\n')}\n\n檢視本期週報：${reportUrl}`;
+      const html = `<p>本期週報（${escapeHtml(report.title)}）的自動檢查發現以下問題：</p><ul>${issues.map((issue) => `<li>${escapeHtml(issue)}</li>`).join('')}</ul><p><a href="${escapeHtml(reportUrl)}">檢視本期週報</a></p>`;
+      notified = await deliver('editorial-notice', WEEKLY_OWNER_EMAIL, () =>
+        sendWeeklyDigestEmail([WEEKLY_OWNER_EMAIL], subject, text, html), subject);
+    }
+
+    return NextResponse.json({ delivered: Object.keys(results).length > 0, reportId: report.id, subject: digest.subject, test, notified, results, skipped, failures, reason: skipped.length ? '已寄送或寄送結果待確認；需要人工重寄時加 force=1' : undefined }, { status: failures.length ? 502 : 200 });
   } catch (err) {
     console.error('[WeeklyDeliver] failed:', err);
     return NextResponse.json({ delivered: false, error: '週報投遞失敗，請檢查服務紀錄' }, { status: 500 });
