@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { TtlLruCache } from '@/lib/ttl-lru-cache';
 
 export const dynamic = 'force-dynamic';
 
-const resolvedCache = new Map<string, { expiresAt: number; url: string }>();
 const CACHE_TTL_MS = 60 * 60 * 1000;
+const resolvedCache = new TtlLruCache<string>({ maxEntries: 500, ttlMs: CACHE_TTL_MS, maxBytes: 1024 * 1024 });
 const BROWSER_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
   Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -29,8 +30,7 @@ function unescapeGoogleBatchUrl(value: string) {
 
 async function resolveGoogleNewsUrl(url: string): Promise<string> {
   const cached = resolvedCache.get(url);
-  if (cached && cached.expiresAt > Date.now()) return cached.url;
-  if (cached) resolvedCache.delete(url);
+  if (cached) return cached;
 
   const articleId = articleIdFromGoogleNewsUrl(url);
   if (!articleId) return url;
@@ -93,7 +93,7 @@ async function resolveGoogleNewsUrl(url: string): Promise<string> {
   const text = await decodeResp.text();
   const encodedUrl = text.match(/\["garturlres","(https?:\\\/\\\/[^"]+)"/)?.[1];
   const resolvedUrl = encodedUrl ? unescapeGoogleBatchUrl(encodedUrl) : articleUrl;
-  resolvedCache.set(url, { expiresAt: Date.now() + CACHE_TTL_MS, url: resolvedUrl });
+  resolvedCache.set(url, resolvedUrl);
   return resolvedUrl;
 }
 

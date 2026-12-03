@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { TtlLruCache } from '@/lib/ttl-lru-cache';
 import { DEMAND_CATEGORIES, BenchmarkPart, CATEGORY_THRESHOLDS, CATEGORY_NEWS_KEYWORDS } from '@/lib/demand-forecast/benchmark';
 import { detectCategories, isBlockedNewsSource } from '@/lib/demand-forecast/news-match';
 import { translateToZhTW, isTranslatedZh, mapWithConcurrency } from '@/lib/demand-forecast/translate';
@@ -203,7 +204,7 @@ function mergeNewsItems(items: NewsItem[]): NewsItem[] {
   return Array.from(seen.values()).filter((item) => item.riskHit || item.categoryIds.length > 0);
 }
 
-const resolvedUrlCache = new Map<string, string>();
+const resolvedUrlCache = new TtlLruCache<string>({ maxEntries: 1000, ttlMs: 24 * 60 * 60 * 1000, maxBytes: 2 * 1024 * 1024 });
 
 async function getDecodingParams(base64Str: string) {
   try {
@@ -288,9 +289,8 @@ async function decodeUrl(signature: string, timestamp: string, base64Str: string
 }
 
 async function decodeGoogleNewsUrl(sourceUrl: string): Promise<string> {
-  if (resolvedUrlCache.has(sourceUrl)) {
-    return resolvedUrlCache.get(sourceUrl)!;
-  }
+  const cachedUrl = resolvedUrlCache.get(sourceUrl);
+  if (cachedUrl) return cachedUrl;
   try {
     const url = new URL(sourceUrl);
     const path = url.pathname.split("/");

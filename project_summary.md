@@ -2682,3 +2682,13 @@ curl "http://localhost:5280/api/search?partNumber=NE555P"
   - 新增共用 `BrandLogo`（YAS + IC 標誌 + `SpeedPart.`），統一套用至 `Header`、`Footer` 與 `login` / `register` / `forgot-password` / `reset-password`；`admin/users` 與 `account/change-password` 改用共用 `Header` 與 `Footer`。
   - 於 `Header` 新增基於原生 `<dialog>` + scroll-snap 之行動／平板側邊導覽抽屜（`≤1080px` 啟用漢堡鈕，涵蓋所有導覽頁、快速查詢與帳號操作，含 `IntersectionObserver`、`animation-timeline` 與 JS fallback），並修正 `--brand`／`--gray-400` 缺失 CSS 變數與 active 頁底線識別。
 - **驗證**：`npx tsc --noEmit`、`npm test`（9 個測試檔全數通過）、`npm run build`（21 個路由建置＋型別／ESLint 檢查通過）；於 localhost:5280 驗證 `<html lang="zh-Hant">` / `<title>` 並開啟既有 Google Chrome 分頁。
+
+
+## 2026-12-03 — Railway 記憶體與閒置成本改善
+
+- 登入城市查詢仍使用本地 geoip-lite 資料庫，改在限時 5 秒的短命子程序執行；主程序不再載入約 105 MB 的 GeoIP buffers。查詢序列化、同 IP 合併、最多 16 筆等待、128 筆／24 小時位置快取；失敗仍記錄 IP，不影響登入。IP 不傳送到外部服務。
+- 翻譯快取：最多 2,000 筆、7 天、2 MiB payload；新聞網址解碼：1,000 筆、24 小時、2 MiB；翻譯跳轉網址：500 筆、1 小時、1 MiB。共用 TTL/LRU 管理，存取時清理過期資料，無背景計時器。正式資料庫與固化週報不變。
+- 三個 GitHub 排程增加讀取型喚醒／授權檢查：最多六次，每次連線 10 秒、請求 60 秒，間隔 10 秒；只重試連線錯誤、408、429、5xx。401/403/轉址立即失敗；寄信／寫入 POST 不套用自動重試。
+- Railway production 的 Speed-Part-Search 將啟用 sleepApplication 與 NEXT_TELEMETRY_DISABLED=1；Postgres 保持常駐。依規範先推送並驗證 GitHub 提交，再確認同一版本部署。
+- 驗證：npx tsc --noEmit、npm run build 通過；既有單元測試與新 memory-cost 測試通過；wake-service 測試確認 502/斷線後 200、授權錯誤不重試、六次失敗停止。城市查詢真實子程序測試保留 US 國別，主程序 arrayBuffers 增量低於 20 MiB。
+- 備註：一般 Railway redeploy 可能沿用舊的 sleepApplication=false，須核對新部署 manifest，而非只看服務設定。完整節費幅度以正式環境後續用量為準。

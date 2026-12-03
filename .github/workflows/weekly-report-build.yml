@@ -18,6 +18,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Refresh news and prebuild weekly report
         env:
           BASE_URL: ${{ secrets.FORECAST_BASE_URL }}
@@ -29,12 +30,7 @@ jobs:
           fi
 
           # 先用 mode=cached 驗證 CRON_SECRET（避免整輪都因 307/401 失敗）
-          AUTH_CODE=$(curl -sS -o /dev/null -w "%{http_code}" -H "x-cron-secret: $CRON_SECRET" \
-            "$BASE_URL/api/demand-forecast?mode=cached")
-          if [ "$AUTH_CODE" != "200" ]; then
-            echo "::error::驗證失敗 HTTP $AUTH_CODE（307/401 代表 CRON_SECRET 與 Railway 不符）"
-            exit 1
-          fi
+          bash .github/scripts/wake-service.sh
 
           # 0) 華強烽火指數：由 Actions runner 抓首頁（Railway 的 IP 曾被華強封鎖且不會解封，不能讓它出面），
           #    再把 HTML POST 給 Railway 解析入庫。抓不到就沿用上一次快取，不視為失敗。

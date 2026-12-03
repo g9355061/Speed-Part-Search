@@ -2,7 +2,7 @@ import type { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { getUserByEmail, getUserById, recordLoginLog, User } from './db';
-import geoip from 'geoip-lite';
+import { lookupLoginLocation } from './login-location';
 
 export const authOptions: NextAuthOptions = {
   providers: [
@@ -31,8 +31,11 @@ export const authOptions: NextAuthOptions = {
           || req?.headers?.['x-real-ip'] as string
           || '';
         const ip = rawIp === '::1' || rawIp === '127.0.0.1' ? '' : rawIp;
-        const geo = ip ? geoip.lookup(ip) : null;
-        recordLoginLog(user.id, ip || 'localhost', geo?.city ?? null, geo?.country ?? null).catch(console.error);
+        // Keep location work off the login response and release its large data
+        // buffers after lookup. Failure still records the IP with no city.
+        lookupLoginLocation(ip).then((geo) =>
+          recordLoginLog(user.id, ip || 'localhost', geo?.city ?? null, geo?.country ?? null)
+        ).catch(console.error);
 
         return {
           id: String(user.id),

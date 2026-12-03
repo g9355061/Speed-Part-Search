@@ -3,8 +3,9 @@
 // gtx 是 Google 非官方端點、隨時可能改版斷掉；先前斷掉時輸出會退化成半英文，
 // 這裡改由 Gemini 接手，只有兩者都失敗才回原文（呼叫端可再套 roughTranslateZh）。
 import { getGenericCache, setGenericCache } from '@/lib/db';
+import { TtlLruCache } from '@/lib/ttl-lru-cache';
 
-const memoryCache = new Map<string, string>();
+const memoryCache = new TtlLruCache<string>({ maxEntries: 2000, ttlMs: 7 * 24 * 60 * 60 * 1000, maxBytes: 2 * 1024 * 1024 });
 
 const GEMINI_USAGE_KEY = 'gemini_monthly_usage'; // 與週報 Gemini 合寫共用同一個月度熔斷
 const GEMINI_COST_CAP_USD = 5.0;

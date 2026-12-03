@@ -11,6 +11,7 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Trigger full forecast refresh
         env:
           BASE_URL: ${{ secrets.FORECAST_BASE_URL }}
@@ -25,12 +26,7 @@ jobs:
           # 對策：迴圈呼叫多次。伺服器漸進寫入快照 + 12 小時快取跳過，已查過的會被略過，故可接力完成。
           # 當所有料件都已是最新快取時，mode=full 會「快速回 200」(數秒) → 視為完成。
           # 先用一次 mode=cached 驗證 CRON_SECRET 是否正確（避免整輪都因 307/401 失敗）。
-          AUTH_CODE=$(curl -sS -o /dev/null -w "%{http_code}" -H "x-cron-secret: $CRON_SECRET" \
-            "$BASE_URL/api/demand-forecast?mode=cached")
-          if [ "$AUTH_CODE" != "200" ]; then
-            echo "::error::驗證失敗 HTTP $AUTH_CODE（307/401 代表 CRON_SECRET 與 Railway 不符）"
-            exit 1
-          fi
+          bash .github/scripts/wake-service.sh
 
           # 0) 名單成分審查（2026-09-13，全自動不用核准）：除名死料／EOL，從華強熱料與站內搜尋遞補到每類 20 顆。
           #    排在 mode=full 之前，讓新成分當週就有第一筆快照。失敗只 warning，沿用現行名單。

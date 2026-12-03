@@ -11,12 +11,14 @@ on:
   workflow_dispatch: {} # 允許手動觸發測試
 
 permissions:
+  contents: read
   issues: write
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Run health checks and open issue
         env:
           BASE_URL: ${{ secrets.FORECAST_BASE_URL }}
@@ -28,6 +30,8 @@ jobs:
             echo "::error::缺少 repo secrets：FORECAST_BASE_URL 或 CRON_SECRET"
             exit 1
           fi
+
+          bash .github/scripts/wake-service.sh
 
           HEALTH=$(curl -sS --max-time 120 -H "x-cron-secret: $CRON_SECRET" "$BASE_URL/api/demand-forecast/benchmark-health")
           FIELD=$(curl -sS --max-time 120 -H "x-cron-secret: $CRON_SECRET" "$BASE_URL/api/demand-forecast/field-suggestions")
